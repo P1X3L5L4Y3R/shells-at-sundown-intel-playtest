@@ -8,6 +8,8 @@
   const graphicsPreferenceKey = "sas.webGraphicsPreset";
   const defaultGraphicsPreset = 1;
   const resolutionProfile = getResolutionProfile(window.navigator);
+  const useWebKitFastAntiAliasing = parameters.get("webglAA") !== "smaa" &&
+    isAppleWebKit(window.navigator);
   const requestedDpr = Number(parameters.get("dpr"));
   const explicitDprCap = Number.isFinite(requestedDpr) && requestedDpr > 0
     ? Math.max(0.75, Math.min(requestedDpr, 3)) : null;
@@ -61,6 +63,16 @@
     if (nav.userAgentData?.mobile || /^(Android|iOS)$/i.test(platform) ||
         /Android|iPhone|iPad|iPod|Mobile/i.test(userAgent) || (mac && nav.maxTouchPoints > 1)) return "mobile";
     return mac ? "mac" : "desktop";
+  }
+
+  function isAppleWebKit(nav) {
+    const userAgent = nav.userAgent || "";
+    if (!/AppleWebKit\//i.test(userAgent)) return false;
+    const platform = nav.userAgentData?.platform || nav.platform || "";
+    const mac = /^Mac/i.test(platform) || /Macintosh/i.test(userAgent);
+    if (/^iOS$/i.test(platform) || /iPhone|iPad|iPod/i.test(userAgent) || (mac && nav.maxTouchPoints > 1))
+      return true;
+    return mac && !/(?:Chrome|Chromium|Edg|Edge|OPR|Opera|Firefox|Vivaldi|YaBrowser)\//i.test(userAgent);
   }
 
   function canvasDevicePixelRatio() {
@@ -306,6 +318,7 @@
     disconnect,
     getGraphicsPreset: () => graphicsPreset,
     resolutionProfile,
+    useWebKitFastAntiAliasing,
     setGraphicsPreset,
     canvasDevicePixelRatio,
     isInterrupted: () => interrupted,
