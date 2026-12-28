@@ -73,11 +73,11 @@
       if (!meter || readOnly) return;
       meter.beginRun?.(runId);
       const sample = meter.snapshot();
-      sample.playtestBuild = "four-level-fixes-20261222-1";
+      sample.playtestBuild = "mac-performance-20261228-1";
       if (compact) {
         // Keep synchronous crash breadcrumbs short. Preserve full timelines
         // in the asynchronous checkpoint, and the latest values here.
-        for (const group of [sample.battery, sample.graphics, sample.network, sample.input])
+        for (const group of [sample.battery, sample.graphics, sample.network, sample.input, sample.display])
           if (group?.timeline) group.timeline = group.timeline.slice(-2);
       }
       sample.page = { observedAtMs: clock(), supportsLongFrames: supports("long-animation-frame"),

@@ -16,7 +16,8 @@
   let power = null, batteryStatus = "pending", first = null, last = null;
   let chargingChanges = 0, dischargeMs = 0, dischargePoints = 0, dischargeVisibleMs = 0;
   let connection = null, network = null, networkChanges = 0;
-  const powerLog = [], graphicsLog = [], networkLog = [];
+  const powerLog = [], graphicsLog = [], networkLog = [], displayLog = [];
+  let displayChanges = 0;
   const inputLog = [];
   let presses = 0, releases = 0, offCanvasPresses = 0;
   const visibleMs = now => visibleTotal + (visible ? now - visibleSince : 0);
@@ -95,17 +96,55 @@
     if (!gl || gl.isContextLost?.()) return;
     try {
       const debug = gl.getExtension("WEBGL_debug_renderer_info");
+      const attributes = gl.getContextAttributes?.();
+      const extensions = gl.getSupportedExtensions?.();
       gpu = {
         version: label(gl.getParameter(gl.VERSION)),
         vendor: label(gl.getParameter(debug ? debug.UNMASKED_VENDOR_WEBGL : gl.VENDOR)),
         renderer: label(gl.getParameter(debug ? debug.UNMASKED_RENDERER_WEBGL : gl.RENDERER)),
-        unmasked: !!debug
+        unmasked: !!debug,
+        timerQuerySupported: Array.isArray(extensions) ?
+          extensions.includes("EXT_disjoint_timer_query_webgl2") : null,
+        context: attributes ? {
+          alpha: attributes.alpha ?? null,
+          antialias: attributes.antialias ?? null,
+          preserveDrawingBuffer: attributes.preserveDrawingBuffer ?? null,
+          powerPreference: label(attributes.powerPreference)
+        } : null
       };
     } catch (_) { gpu = null; }
   }
 
   function contextLost() { lost++; }
-  function contextRestored() { restored++; inspectGpu(); }
+  function contextRestored() { restored++; inspectGpu(); observeDisplay(); }
+
+  function readDisplay() {
+    const screen = window.screen;
+    const visualViewport = window.visualViewport;
+    const width = number(canvas?.width), cssWidth = number(canvas?.clientWidth);
+    return {
+      screenWidthCss: number(screen?.width), screenHeightCss: number(screen?.height),
+      orientation: label(screen?.orientation?.type),
+      viewportWidthCss: number(window.innerWidth), viewportHeightCss: number(window.innerHeight),
+      canvasWidthCss: cssWidth, canvasHeightCss: number(canvas?.clientHeight),
+      dpr: number(window.devicePixelRatio),
+      actualCanvasDpr: cssWidth > 0 && width > 0 ? Math.round(width / cssWidth * 1000) / 1000 : null,
+      canvasWidth: width, canvasHeight: number(canvas?.height),
+      drawingBufferWidth: number(gl?.drawingBufferWidth), drawingBufferHeight: number(gl?.drawingBufferHeight),
+      viewportScale: number(visualViewport?.scale),
+      fullscreen: !!(document.fullscreenElement || document.webkitFullscreenElement)
+    };
+  }
+
+  function observeDisplay(display = readDisplay()) {
+    if (!activeRun || !canvas) return;
+    const last = displayLog[displayLog.length - 1];
+    if (last && Object.keys(display).every(key => last[key] === display[key])) return;
+    if (last) displayChanges++;
+    record(displayLog, { atMs: elapsed(), ...display }, 16);
+  }
+
+  function onDisplayResize() { observeDisplay(); }
 
   // Compare browser delivery with Unity's existing movement segments. Only count
   // movement controls on the play surface or bare page, never text or shortcuts.
@@ -154,6 +193,7 @@
       gl = module?.GL?.currentContext?.GLctx || module?.ctx || canvas.getContext("webgl2");
       inspectGpu();
     } catch (_) { gl = null; }
+    observeDisplay();
   }
 
   function onVisibility() {
@@ -162,6 +202,7 @@
     visibleSince = now;
     visible = !document.hidden;
     observeInput();
+    observeDisplay();
     if (visible) { observePower(); observeNetwork(); }
   }
 
@@ -175,6 +216,10 @@
     window.addEventListener("keyup", countMovement, true);
     window.addEventListener("online", observeNetwork);
     window.addEventListener("offline", observeNetwork);
+    window.addEventListener("resize", onDisplayResize);
+    window.visualViewport?.addEventListener?.("resize", onDisplayResize);
+    document.addEventListener("fullscreenchange", onDisplayResize);
+    document.addEventListener("webkitfullscreenchange", onDisplayResize);
     try {
       connection = nav.connection || nav.mozConnection || nav.webkitConnection || null;
       connection?.addEventListener?.("change", observeNetwork);
@@ -189,23 +234,25 @@
     started = clock();
     visible = !document.hidden;
     visibleSince = visibleTotal = 0;
-    lost = restored = presetChanges = networkChanges = 0;
-    powerLog.length = graphicsLog.length = networkLog.length = 0;
+    lost = restored = presetChanges = networkChanges = displayChanges = 0;
+    powerLog.length = graphicsLog.length = networkLog.length = displayLog.length = 0;
     presses = releases = offCanvasPresses = inputLog.length = 0;
     observeInput();
     chargingChanges = dischargeMs = dischargePoints = dischargeVisibleMs = 0;
     first = last = network = null;
     initialPreset = activePreset;
     if (activePreset !== null) record(graphicsLog, { atMs: 0, preset: presets[activePreset] }, 12);
+    observeDisplay();
     observePower();
     observeNetwork();
   }
 
   function snapshot() {
     observeInput();
+    const display = readDisplay();
+    observeDisplay(display);
     const now = elapsed(), foreground = visibleMs(now);
     const discharging = last && !last.charging;
-    const screen = window.screen;
     return {
       startedUtcMs: Math.round(window.performance.timeOrigin + started) || null,
       elapsedMs: now, visibleMs: foreground, hiddenMs: now - foreground, visible,
@@ -216,16 +263,10 @@
         logicalCores: number(nav.hardwareConcurrency), approximateRamGiB: number(nav.deviceMemory),
         touch: nav.maxTouchPoints > 0
       },
-      display: {
-        screenWidthCss: number(screen?.width), screenHeightCss: number(screen?.height),
-        orientation: label(screen?.orientation?.type),
-        viewportWidthCss: number(window.innerWidth), viewportHeightCss: number(window.innerHeight),
-        dpr: number(window.devicePixelRatio),
-        canvasWidth: number(canvas?.width), canvasHeight: number(canvas?.height),
-        drawingBufferWidth: number(gl?.drawingBufferWidth), drawingBufferHeight: number(gl?.drawingBufferHeight)
-      },
+      display: { ...display, changes: displayChanges, timeline: displayLog.slice() },
       graphics: {
         initial: presets[initialPreset] || null, active: presets[activePreset] || null,
+        resolutionProfile: window.ShellsFoundation?.resolutionProfile ?? null,
         changes: presetChanges, timeline: graphicsLog.slice(), webgl: gpu,
         contextLosses: lost, contextRestores: restored
       },

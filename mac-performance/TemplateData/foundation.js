@@ -6,10 +6,8 @@
   const parameters = new URLSearchParams(location.search);
   const hostMuted = parameters.get("mute") === "true";
   const graphicsPreferenceKey = "sas.webGraphicsPreset";
-  const presetDprCaps = [1.25, 1.5, 2];
   const defaultGraphicsPreset = 1;
-  // Limit the canvas separately from URP's scene scale on large and high-DPI displays.
-  const presetPixelBudgets = [1920 * 1080, 2560 * 1440, 3840 * 2160];
+  const resolutionProfile = getResolutionProfile(window.navigator);
   const requestedDpr = Number(parameters.get("dpr"));
   const explicitDprCap = Number.isFinite(requestedDpr) && requestedDpr > 0
     ? Math.max(0.75, Math.min(requestedDpr, 3)) : null;
@@ -55,15 +53,21 @@
     return defaultGraphicsPreset;
   }
 
+  function getResolutionProfile(nav) {
+    const platform = nav.userAgentData?.platform || nav.platform || "";
+    const userAgent = nav.userAgent || "";
+    const mac = /^Mac/i.test(platform) || /Macintosh/i.test(userAgent);
+    // iPadOS can present a desktop Mac UA. Touch alone also occurs on PCs.
+    if (nav.userAgentData?.mobile || /^(Android|iOS)$/i.test(platform) ||
+        /Android|iPhone|iPad|iPod|Mobile/i.test(userAgent) || (mac && nav.maxTouchPoints > 1)) return "mobile";
+    return mac ? "mac" : "desktop";
+  }
+
   function canvasDevicePixelRatio() {
-    const nativeDpr = window.devicePixelRatio || 1;
-    if (explicitDprCap !== null) return Math.min(nativeDpr, explicitDprCap);
-    const box = canvas.getBoundingClientRect();
-    const width = Math.max(1, box.width);
-    const height = Math.max(1, box.height);
-    const budgetDpr = Math.sqrt(presetPixelBudgets[graphicsPreset] / (width * height));
-    return Math.min(nativeDpr, presetDprCaps[graphicsPreset],
-      Math.floor(width * budgetDpr) / width, Math.floor(height * budgetDpr) / height);
+    const ratio = window.devicePixelRatio;
+    const nativeDpr = Number.isFinite(ratio) && ratio > 0 ? ratio : 1;
+    // Screen-space UI draws at canvas resolution. Unity scales the 3D scene separately.
+    return explicitDprCap === null ? nativeDpr : Math.min(nativeDpr, explicitDprCap);
   }
 
   function refreshCanvasResolution() {
@@ -72,7 +76,7 @@
   }
 
   function setGraphicsPreset(preset, module) {
-    if (!Number.isInteger(preset) || preset < 0 || preset >= presetDprCaps.length) return;
+    if (!Number.isInteger(preset) || preset < 0 || preset > 2) return;
     if (module) unityModule = module;
     graphicsPreset = preset;
     window.ShellsDevicePerformance?.setGraphicsPreset(preset);
@@ -81,7 +85,6 @@
     } catch {
       // The selection still applies to the current play session.
     }
-    refreshCanvasResolution();
   }
 
   function watchPixelRatio() {
@@ -302,6 +305,7 @@
     connect,
     disconnect,
     getGraphicsPreset: () => graphicsPreset,
+    resolutionProfile,
     setGraphicsPreset,
     canvasDevicePixelRatio,
     isInterrupted: () => interrupted,
