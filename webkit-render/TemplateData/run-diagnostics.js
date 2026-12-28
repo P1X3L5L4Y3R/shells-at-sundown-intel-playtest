@@ -417,7 +417,8 @@
   function failureText(value, limit) {
     return String(value || "").slice(0, limit * 2)
       .replace(/\b(?:https?|file):\/\/[^\s)]+/g, url => {
-        const localAsset = /\/(?:Build|TemplateData)\/([\w.-]+)(:\d+(?::\d+)?)?/.exec(url);
+        const path = url.split(/[?#]/, 1)[0];
+        const localAsset = /\/(?:Build|TemplateData)\/([\w.-]+)(:\d+(?::\d+)?)?/.exec(path);
         return localAsset ? localAsset[1] + (localAsset[2] || "") : "[url]";
       }).slice(0, limit);
   }
@@ -469,7 +470,7 @@
     if (includeCurrent && current && (latestReport.runId || legacyMetadata(latestReport)?.runId) === current.runId)
       report = checkpointBlob(latestReport);
     if (!report && !breadcrumb && !(includeCurrent && browserFailure)) return 0;
-    const samePage = includeCurrent && !breadcrumb && browserFailure;
+    const samePage = includeCurrent && !breadcrumb && !report && browserFailure;
     const recoveredFailure = breadcrumb?.failure || (samePage ? browserFailure : null);
     const separateFailure = includeCurrent && browserFailure && browserFailure !== recoveredFailure ? browserFailure : null;
     // Blob parts keep the large JSON report out of a second parse/stringify pass.
