@@ -1,4 +1,4 @@
-// Page-scoped browser observations. No timers, raw key history, storage or uploads.
+// Page-scoped browser observations. No continuous polling, raw key history, storage or uploads.
 (() => {
   "use strict";
   if (window.ShellsDevicePerformance) return;
@@ -12,6 +12,7 @@
   const elapsed = () => Math.max(0, Math.round(clock() - started));
   let running = false, visible = !document.hidden, visibleSince = 0, visibleTotal = 0;
   let canvas = null, gl = null, gpu = null, lost = 0, restored = 0;
+  let startupAnimationCadence = null;
   let initialPreset = null, activePreset = null, presetChanges = 0;
   let power = null, batteryStatus = "pending", first = null, last = null;
   let chargingChanges = 0, dischargeMs = 0, dischargePoints = 0, dischargeVisibleMs = 0;
@@ -96,11 +97,21 @@
     if (!gl || gl.isContextLost?.()) return;
     try {
       const debug = gl.getExtension("WEBGL_debug_renderer_info");
+      const attributes = gl.getContextAttributes?.();
+      const extensions = gl.getSupportedExtensions?.();
       gpu = {
         version: label(gl.getParameter(gl.VERSION)),
         vendor: label(gl.getParameter(debug ? debug.UNMASKED_VENDOR_WEBGL : gl.VENDOR)),
         renderer: label(gl.getParameter(debug ? debug.UNMASKED_RENDERER_WEBGL : gl.RENDERER)),
-        unmasked: !!debug
+        unmasked: !!debug,
+        timerQuerySupported: Array.isArray(extensions) ?
+          extensions.includes("EXT_disjoint_timer_query_webgl2") : null,
+        context: attributes ? {
+          alpha: attributes.alpha ?? null,
+          antialias: attributes.antialias ?? null,
+          preserveDrawingBuffer: attributes.preserveDrawingBuffer ?? null,
+          powerPreference: label(attributes.powerPreference)
+        } : null
       };
     } catch (_) { gpu = null; }
   }
@@ -196,6 +207,26 @@
     if (visible) { observePower(); observeNetwork(); }
   }
 
+  function observeStartupAnimationCadence() {
+    if (document.hidden || typeof window.requestAnimationFrame !== "function") return;
+    const intervals = [];
+    let previous = null, callbacks = 0;
+    function sample(timestamp) {
+      if (document.hidden || !Number.isFinite(timestamp)) return;
+      if (previous !== null && timestamp > previous) intervals.push(timestamp - previous);
+      previous = timestamp;
+      if (++callbacks < 25) { window.requestAnimationFrame(sample); return; }
+      if (!intervals.length) return;
+      intervals.sort((a, b) => a - b);
+      const middle = intervals[Math.floor(intervals.length / 2)];
+      startupAnimationCadence = {
+        samples: intervals.length, medianIntervalMs: Math.round(middle * 100) / 100,
+        estimatedCallbacksPerSecond: Math.round(10000 / middle) / 10
+      };
+    }
+    window.requestAnimationFrame(sample);
+  }
+
   function start() {
     if (running) return;
     running = true;
@@ -216,6 +247,7 @@
     } catch (_) { connection = null; }
     observeNetwork();
     startBattery();
+    observeStartupAnimationCadence();
   }
 
   function beginRun(runId) {
@@ -253,7 +285,7 @@
         logicalCores: number(nav.hardwareConcurrency), approximateRamGiB: number(nav.deviceMemory),
         touch: nav.maxTouchPoints > 0
       },
-      display: { ...display, changes: displayChanges, timeline: displayLog.slice() },
+      display: { ...display, changes: displayChanges, timeline: displayLog.slice(), startupAnimationCadence },
       graphics: {
         initial: presets[initialPreset] || null, active: presets[activePreset] || null,
         resolutionProfile: window.ShellsFoundation?.resolutionProfile ?? null,

@@ -73,7 +73,7 @@
       if (!meter || readOnly) return;
       meter.beginRun?.(runId);
       const sample = meter.snapshot();
-      sample.playtestBuild = "adaptive-render-20261228-1";
+      sample.playtestBuild = "webkit-render-20261228-1";
       if (compact) {
         // Keep synchronous crash breadcrumbs short. Preserve full timelines
         // in the asynchronous checkpoint, and the latest values here.
@@ -414,12 +414,24 @@
     }
   }
 
-  function recordFailure(kind, message) {
+  function failureText(value, limit) {
+    return String(value || "").slice(0, limit * 2)
+      .replace(/\b(?:https?|file):\/\/[^\s)]+/g, url => {
+        const localAsset = /\/(?:Build|TemplateData)\/([\w.-]+)(:\d+(?::\d+)?)?/.exec(url);
+        return localAsset ? localAsset[1] + (localAsset[2] || "") : "[url]";
+      }).slice(0, limit);
+  }
+
+  function recordFailure(kind, error) {
     if (browserFailure) return;
+    const namedError = error && typeof error === "object";
     browserFailure = {
-      kind, message: String(message || "").slice(0, 450),
-      atUtc: new Date().toISOString(), visibility: document.visibilityState
+      kind, message: failureText(namedError ? error.message || error : error, 450),
+      atUtc: new Date().toISOString(), visibility: document.visibilityState,
+      runId: current?.runId || null, pageTimeOriginMillisecondsUtc: browser.pageTimeOriginMillisecondsUtc
     };
+    if (namedError && typeof error.name === "string") browserFailure.name = failureText(error.name, 80);
+    if (namedError && typeof error.stack === "string") browserFailure.stack = failureText(error.stack, 1600);
     if (current) {
       current.failure = browserFailure;
       current.storage = storageSnapshot(current.runId);
@@ -457,10 +469,14 @@
     if (includeCurrent && current && (latestReport.runId || legacyMetadata(latestReport)?.runId) === current.runId)
       report = checkpointBlob(latestReport);
     if (!report && !breadcrumb && !(includeCurrent && browserFailure)) return 0;
+    const samePage = includeCurrent && !breadcrumb && browserFailure;
+    const recoveredFailure = breadcrumb?.failure || (samePage ? browserFailure : null);
+    const separateFailure = includeCurrent && browserFailure && browserFailure !== recoveredFailure ? browserFailure : null;
     // Blob parts keep the large JSON report out of a second parse/stringify pass.
     return download([
       '{"schemaVersion":1,"kind":"interrupted-playtest","browserFailure":',
-      JSON.stringify(includeCurrent ? browserFailure || null : breadcrumb?.failure || null),
+      JSON.stringify(recoveredFailure),
+      ',"currentPageFailure":', JSON.stringify(separateFailure),
       ',"breadcrumb":', JSON.stringify(breadcrumb || null), ',"playtest":', report || "null", "}"
     ], "interrupted");
   }
