@@ -12,7 +12,7 @@
     isAppleWebKit(window.navigator);
   const requestedDpr = Number(parameters.get("dpr"));
   const explicitDprCap = Number.isFinite(requestedDpr) && requestedDpr > 0
-    ? Math.max(0.75, Math.min(requestedDpr, 3)) : null;
+    ? Math.max(0.25, Math.min(requestedDpr, 4)) : null;
   const activePointers = new Set();
   let graphicsPreset = readGraphicsPreset();
   window.ShellsDevicePerformance?.setGraphicsPreset(graphicsPreset);
@@ -75,17 +75,82 @@
     return mac && !/(?:Chrome|Chromium|Edg|Edge|OPR|Opera|Firefox|Vivaldi|YaBrowser)\//i.test(userAgent);
   }
 
-  function canvasDevicePixelRatio() {
+  // Own the drawing buffer while CSS owns the full window. Changing the
+  // scene's URP scale must never allocate a new browser surface by itself.
+  let pixelBudget = 1920 * 1080;
+  let maxDimension = 4096;
+  let resizeTimer;
+  let exactSize;
+  let output;
+
+  function measureOutput() {
+    const box = canvas.getBoundingClientRect();
+    if (!(box.width > 0 && box.height > 0)) return;
     const ratio = window.devicePixelRatio;
     const nativeDpr = Number.isFinite(ratio) && ratio > 0 ? ratio : 1;
-    // Screen-space UI draws at canvas resolution. Unity scales the 3D scene separately.
-    return explicitDprCap === null ? nativeDpr : Math.min(nativeDpr, explicitDprCap);
+    // Prefer exact pixel rounding. Ignore stale monitor or host compositor
+    // measurements when the browser's current zoom/density disagrees.
+    const exact = exactSize?.dpr === nativeDpr &&
+      exactSize.cssWidth === box.width && exactSize.cssHeight === box.height &&
+      Math.abs(exactSize.width - box.width * nativeDpr) <= 1 &&
+      Math.abs(exactSize.height - box.height * nativeDpr) <= 1;
+    const nativeWidth = exact ? exactSize.width : Math.max(1, Math.round(box.width * nativeDpr));
+    const nativeHeight = exact ? exactSize.height : Math.max(1, Math.round(box.height * nativeDpr));
+    const budgetScale = pixelBudget ? Math.sqrt(pixelBudget / (nativeWidth * nativeHeight)) : 1;
+    // A diagnostic ?dpr= cap replaces the budget for repeatable A/B runs.
+    const scale = Math.min(1, maxDimension / Math.max(nativeWidth, nativeHeight),
+      explicitDprCap === null ? budgetScale : explicitDprCap / nativeDpr);
+    output = {
+      nativeDpr, nativeWidth, nativeHeight, effectiveDpr: nativeDpr * scale,
+      targetWidth: Math.max(1, Math.floor(nativeWidth * scale)),
+      targetHeight: Math.max(1, Math.floor(nativeHeight * scale))
+    };
   }
 
   function refreshCanvasResolution() {
-    // The Unity 6.3 framework reads this property while synchronizing its canvas.
-    if (unityModule) unityModule.devicePixelRatio = canvasDevicePixelRatio();
+    measureOutput();
+    if (!output) return;
+    const { targetWidth, targetHeight, effectiveDpr } = output;
+    // Shrink first on rotation so a portrait-to-landscape switch never
+    // transiently allocates a buffer with two long sides.
+    if (targetHeight < canvas.height) canvas.height = targetHeight;
+    if (targetWidth !== canvas.width) canvas.width = targetWidth;
+    if (targetHeight !== canvas.height) canvas.height = targetHeight;
+    if (unityModule) unityModule.devicePixelRatio = effectiveDpr;
   }
+
+  function setOutputBudget(pixels) {
+    if (!Number.isSafeInteger(pixels) || pixels < 0 || pixels === pixelBudget) return;
+    pixelBudget = pixels; // Zero requests native pixels within hardware limits.
+    refreshCanvasResolution();
+  }
+
+  function outputBudgetInfo() {
+    return { ...output, pixelBudget, forcedDpr: explicitDprCap || 0, maxDimension,
+      width: canvas.width, height: canvas.height };
+  }
+
+  function canvasDevicePixelRatio() {
+    return output?.effectiveDpr || 1;
+  }
+
+  function observeCanvas(entries) {
+    const entry = entries[0], pixels = entry.devicePixelContentBoxSize?.[0];
+    exactSize = pixels?.inlineSize && pixels.blockSize ? {
+      dpr: window.devicePixelRatio, width: pixels.inlineSize, height: pixels.blockSize,
+      cssWidth: entry.contentRect.width, cssHeight: entry.contentRect.height
+    } : undefined;
+    queueCanvasLayout();
+  }
+
+  function queueCanvasLayout() {
+    // Coalesce viewport animations and resize drags, especially mobile browser chrome.
+    if (resizeTimer !== undefined) window.clearTimeout(resizeTimer);
+    resizeTimer = window.setTimeout(refreshCanvasLayout, 80);
+  }
+
+  // Allocate a bounded surface before the Unity loader creates its WebGL context.
+  refreshCanvasResolution();
 
   function setGraphicsPreset(preset, module) {
     if (!Number.isInteger(preset) || preset < 0 || preset > 2) return;
@@ -107,7 +172,8 @@
 
   function onPixelRatioChanged() {
     watchPixelRatio();
-    refreshCanvasResolution();
+    exactSize = undefined;
+    queueCanvasLayout();
   }
 
   function listen(target, type, handler, capture = false) {
@@ -166,6 +232,8 @@
   }
 
   function refreshCanvasLayout() {
+    if (resizeTimer !== undefined) window.clearTimeout(resizeTimer);
+    resizeTimer = undefined;
     refreshSafeArea();
     refreshCanvasResolution();
   }
@@ -231,6 +299,12 @@
 
   function connect(module) {
     if (module) unityModule = module;
+    if (module?.canvas) {
+      // Query once on connection, never in the render loop.
+      const gl = canvas.getContext("webgl2");
+      if (gl && !gl.isContextLost()) maxDimension = Math.min(8192, gl.getParameter(gl.MAX_TEXTURE_SIZE),
+        gl.getParameter(gl.MAX_RENDERBUFFER_SIZE), ...gl.getParameter(gl.MAX_VIEWPORT_DIMS));
+    }
     refreshCanvasResolution();
     if (subscriptions.length) return;
     listen(document, "visibilitychange", () => {
@@ -254,11 +328,13 @@
       refreshInterruption();
       refreshCanvasLayout();
     });
-    listen(window, "resize", refreshCanvasLayout);
-    if (window.visualViewport) listen(window.visualViewport, "resize", refreshCanvasLayout);
+    listen(window, "resize", queueCanvasLayout);
+    listen(document, "fullscreenchange", queueCanvasLayout);
+    if (window.visualViewport) listen(window.visualViewport, "resize", queueCanvasLayout);
     if (window.ResizeObserver) {
-      observer = new ResizeObserver(refreshCanvasLayout);
-      observer.observe(canvas);
+      observer = new window.ResizeObserver(observeCanvas);
+      try { observer.observe(canvas, { box: "device-pixel-content-box" }); }
+      catch { observer.observe(canvas); }
     }
     watchPixelRatio();
     listen(canvas, "contextmenu", event => event.preventDefault());
@@ -298,6 +374,8 @@
     subscriptions = [];
     if (observer) observer.disconnect();
     observer = undefined;
+    if (resizeTimer !== undefined) window.clearTimeout(resizeTimer);
+    resizeTimer = exactSize = undefined;
     pixelRatioQuery?.removeEventListener?.("change", onPixelRatioChanged);
     pixelRatioQuery = undefined;
     unityModule = undefined;
@@ -321,6 +399,8 @@
     useWebKitFastAntiAliasing,
     setGraphicsPreset,
     canvasDevicePixelRatio,
+    setOutputBudget,
+    outputBudgetInfo,
     isInterrupted: () => interrupted,
     isHostMuted: () => hostMuted,
     hasAudioGesture: () => audioGesture,
